@@ -1,0 +1,6 @@
+streamlit>=1.40
+simpy>=4.1
+numpy
+pandas
+scipy
+altair
