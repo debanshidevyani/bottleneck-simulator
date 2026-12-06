@@ -1,6 +1,6 @@
-streamlit>=1.40
-simpy>=4.1
+streamlit
+simpy
 numpy
 pandas
 scipy
-altair
+matplotlib

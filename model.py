@@ -1,10 +1,6 @@
-"""The verified line model and the four detection methods.
+# line model + the 4 bottleneck detection methods (copied from the stage 6 notebook)
+# only change: speed = factor on each station's processing time (0.9 = 10% faster), used for ground truth
 
-Copied from the Stage 6 notebook (model verified in Stages 2 and 3, methods tested in Stage 5).
-The only addition is `speed`: a factor on each station's processing time (0.9 = 10% faster),
-used by the ground-truth check. Drawing the random number first and scaling it keeps the
-same random numbers in every run (common random numbers).
-"""
 import math
 
 import numpy as np
