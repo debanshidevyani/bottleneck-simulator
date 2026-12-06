@@ -1,0 +1,121 @@
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<style>
+:root{--panel:#ffffff;--ink:#10202a;--mute:#566872;--line:#cfd8dd;--bg:#eef1f3;--work:#3d7a45;--block:#b03a3a;--starve:#cf9a1e;--down:#6b7075;--bn:#1f5fd6}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 "Source Sans Pro",system-ui,sans-serif;color:var(--ink);background:transparent}
+.mimic{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:10px 6px 4px;overflow-x:auto}
+svg{display:block}.line{width:100%;min-width:620px;height:auto}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;margin:10px 0 6px}
+button{font:inherit;font-size:13px;min-height:32px;padding:0 12px;border-radius:3px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+button.main{background:var(--bn);border-color:var(--bn);color:#fff;min-width:90px}
+button[aria-pressed=true]{outline:2px solid var(--bn);outline-offset:-2px}
+input[type=range]{flex:1 1 220px;accent-color:var(--bn)}
+.stat{font-variant-numeric:tabular-nums;color:var(--mute)}.stat b{color:var(--ink);font-size:16px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--mute)}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-1px;margin-right:5px}
+.tlbox{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:8px;margin-top:10px}
+#tl{width:100%;height:150px}
+</style></head><body>
+<div class="mimic"><svg id="line" class="line" viewBox="0 0 1000 170" role="img" aria-label="The seven stages with buffers between them"></svg></div>
+<div class="ctrl">
+  <button class="main" id="play">Play</button><button id="restart">Restart</button>
+  <span role="group" aria-label="Speed"><button data-s="10">10×</button> <button data-s="30" aria-pressed="true">30×</button> <button data-s="60">60×</button> <button data-s="120">120×</button></span>
+  <input type="range" id="scrub" min="0" max="3600" step="1" value="0" aria-label="Time in the hour">
+  <span class="stat">time <b id="clock">00:00</b> · parts out <b id="out">0</b> · bottleneck changes <b id="chg">0</b></span>
+</div>
+<div class="legend"><span><i style="background:var(--work)"></i>working</span><span><i style="background:var(--block)"></i>blocked</span><span><i style="background:var(--starve)"></i>starved</span><span><i style="background:var(--down)"></i>down (repair)</span><span><i style="outline:3px solid var(--bn);outline-offset:-3px"></i>bottleneck (active period)</span></div>
+<div class="tlbox"><svg id="tl" aria-label="Momentary bottleneck over the hour"></svg></div>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+{
+const D = JSON.parse(document.getElementById('data').textContent);
+const N = D.stages.length, CAP = D.cap, SPAN = D.span, SHOW = Math.min(CAP, 10);
+const NS = 'http://www.w3.org/2000/svg';
+const COL = ['var(--work)', 'var(--block)', 'var(--starve)', 'var(--down)'];
+const WORD = ['working', 'blocked', 'starved', 'down'];
+const SW = 84, GAP = 46, X0 = 70, Y0 = 52, H = 76, SLOT = 64 / SHOW;
+const sx = i => X0 + i * (SW + GAP), bx = b => sx(b) + SW + GAP / 2;
+const stT = [...Array(N)].map(() => []), stV = [...Array(N)].map(() => []);
+D.states.forEach(([t, i, s]) => { stT[i].push(t); stV[i].push(s); });
+const bT = [...Array(N - 1)].map(() => []), bV = [...Array(N - 1)].map(() => []);
+D.buf.forEach(([t, b, l]) => { bT[b].push(t); bV[b].push(l); });
+const bnS = D.bn.map(x => x[0]);
+const last = (a, t) => { let lo = 0, hi = a.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m] <= t) { r = m; lo = m + 1; } else hi = m - 1; } return r; };
+const stateAt = (i, t) => { const k = last(stT[i], t); return k < 0 ? D.init_state[i] : stV[i][k]; };
+const bufAt = (b, t) => { const k = last(bT[b], t); return k < 0 ? D.init_buf[b] : bV[b][k]; };
+const bnAt = t => { const k = last(bnS, t); return k < 0 ? -1 : D.bn[k][2]; };
+const svg = document.getElementById('line');
+const el = (tag, a, p = svg) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); p.appendChild(e); return e; };
+el('line', { x1: 30, y1: Y0 + H / 2, x2: 975, y2: Y0 + H / 2, stroke: 'var(--line)', 'stroke-width': 4 });
+el('rect', { x: 12, y: Y0 + 22, width: 36, height: 32, rx: 3, fill: 'var(--bg)', stroke: 'var(--line)', 'stroke-width': 2 });
+el('rect', { x: 952, y: Y0 + 22, width: 36, height: 32, rx: 3, fill: 'var(--bg)', stroke: 'var(--line)', 'stroke-width': 2 });
+el('text', { x: 30, y: Y0 + H + 22, 'text-anchor': 'middle', 'font-size': 11, fill: 'var(--mute)' }).textContent = 'raw parts';
+el('text', { x: 970, y: Y0 + H + 22, 'text-anchor': 'middle', 'font-size': 11, fill: 'var(--mute)' }).textContent = 'finished';
+const ring = el('rect', { x: 0, y: Y0 - 5, width: SW + 10, height: H + 10, rx: 4, fill: 'none', stroke: 'var(--bn)', 'stroke-width': 3, opacity: 0 });
+const tag = el('g', { opacity: 0 });
+el('path', { d: 'M-6 0h12l-6 8z', fill: 'var(--bn)' }, tag);
+el('text', { x: 0, y: -5, 'text-anchor': 'middle', 'font-size': 11, fill: 'var(--bn)' }, tag).textContent = 'bottleneck';
+const box = [], word = [], slots = [], over = [];
+for (let i = 0; i < N; i++) {
+  box.push(el('rect', { x: sx(i), y: Y0, width: SW, height: H, rx: 3 }));
+  el('text', { x: sx(i) + SW / 2, y: Y0 + 34, 'text-anchor': 'middle', 'font-size': 16, 'font-weight': 600, fill: '#fff' }).textContent = D.stages[i];
+  word.push(el('text', { x: sx(i) + SW / 2, y: Y0 + 54, 'text-anchor': 'middle', 'font-size': 11, fill: '#fff' }));
+}
+for (let b = 0; b < N - 1; b++) {
+  slots.push([...Array(SHOW)].map((_, j) => el('rect', { x: bx(b) - 6, y: Y0 + H - 6 - (j + 1) * SLOT, width: 12, height: SLOT - 2, rx: 1, stroke: 'var(--mute)', 'stroke-width': 1 })));
+  over.push(el('text', { x: bx(b), y: Y0 + H + 12, 'text-anchor': 'middle', 'font-size': 10, fill: 'var(--mute)' }));
+}
+const parts = el('g', {});
+const tl = document.getElementById('tl');
+let head = null;
+function drawTL() {
+  const W = tl.clientWidth, Ht = tl.clientHeight, L = 52, R = 10, T = 4, B = 22, rh = (Ht - T - B) / N, x = t => L + (W - L - R) * t / SPAN;
+  let s = '';
+  D.stages.forEach((n, i) => { s += `<rect x="${L}" y="${T + i * rh + 2}" width="${W - L - R}" height="${rh - 4}" fill="var(--bg)"/><text x="${L - 6}" y="${T + i * rh + rh / 2 + 4}" text-anchor="end" font-size="12" fill="var(--mute)">${n}</text>`; });
+  D.bn.forEach(([a, b, k]) => { if (k >= 0) s += `<rect x="${x(a)}" y="${T + k * rh + 2}" width="${Math.max(1, x(b) - x(a))}" height="${rh - 4}" fill="var(--bn)"/>`; });
+  [0, 10, 20, 30, 40, 50, 60].forEach(m => s += `<text x="${x(m * 60)}" y="${Ht - 5}" text-anchor="${m === 0 ? 'start' : m === 60 ? 'end' : 'middle'}" font-size="12" fill="var(--mute)">${m} min</text>`);
+  s += `<line id="head" y1="${T}" y2="${Ht - B}" stroke="var(--ink)" stroke-width="2"/>`;
+  tl.innerHTML = s; head = tl.querySelector('#head'); head.dataset.L = L; head.dataset.W = W - L - R;
+  paint();
+}
+let flights = [];
+const fly = (x1, x2, y) => { if (flights.length > 40) return; flights.push({ x1, x2, t0: performance.now(), c: el('circle', { r: 4, cx: x1, cy: y, fill: 'var(--ink)' }, parts) }); };
+function spawn(t0, t1) {
+  for (let b = 0; b < N - 1; b++) {
+    let k = last(bT[b], t0) + 1, prev = k > 0 ? bV[b][k - 1] : D.init_buf[b];
+    for (; k < bT[b].length && bT[b][k] <= t1; k++) {
+      const l = bV[b][k], y = Y0 + H - 6 - Math.min(SHOW, Math.max(1, Math.min(l, prev))) * SLOT + SLOT / 2;
+      if (l > prev) fly(sx(b) + SW - 4, bx(b), y); else if (l < prev) fly(bx(b), sx(b + 1) + 4, y);
+      prev = l;
+    }
+  }
+  for (let k = last(D.dep, t0) + 1; k < D.dep.length && D.dep[k] <= t1; k++) fly(sx(N - 1) + SW - 4, 968, Y0 + H / 2);
+}
+const $ = id => document.getElementById(id);
+const mmss = t => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const changesTo = t => { let c = 0; for (let j = 1; j < D.bn.length && D.bn[j][0] <= t; j++) if (D.bn[j][2] >= 0 && D.bn[j - 1][2] >= 0 && D.bn[j][2] !== D.bn[j - 1][2]) c++; return c; };
+let t = 0, speed = 30, playing = false, lastWall = 0;
+function paint() {
+  for (let i = 0; i < N; i++) { const s = stateAt(i, t); box[i].setAttribute('fill', COL[s]); word[i].textContent = WORD[s]; }
+  for (let b = 0; b < N - 1; b++) { const l = bufAt(b, t), f = CAP > SHOW ? Math.round(l / CAP * SHOW) : l; slots[b].forEach((r, j) => r.setAttribute('fill', j < f ? 'var(--ink)' : 'transparent')); over[b].textContent = `${l}/${CAP}`; }
+  const k = bnAt(t);
+  ring.setAttribute('opacity', k >= 0 ? 1 : 0); tag.setAttribute('opacity', k >= 0 ? 1 : 0);
+  if (k >= 0) { ring.setAttribute('x', sx(k) - 5); tag.setAttribute('transform', `translate(${sx(k) + SW / 2},${Y0 - 15})`); }
+  $('clock').textContent = mmss(t); $('out').textContent = last(D.dep, t) + 1; $('chg').textContent = changesTo(t);
+  if (head) { const x = +head.dataset.L + +head.dataset.W * t / SPAN; head.setAttribute('x1', x); head.setAttribute('x2', x); }
+  $('scrub').value = Math.floor(t);
+}
+const setPlaying = p => { playing = p; $('play').textContent = p ? 'Pause' : (t >= SPAN ? 'Replay' : 'Play'); if (p) { lastWall = performance.now(); requestAnimationFrame(frame); } };
+function frame(now) {
+  const dt = Math.min(0.1, (now - lastWall) / 1000); lastWall = now;
+  if (playing) { const t1 = Math.min(SPAN, t + dt * speed); spawn(t, t1); t = t1; paint(); if (t >= SPAN) setPlaying(false); }
+  flights = flights.filter(f => { const u = Math.min(1, (now - f.t0) / 380); f.c.setAttribute('cx', f.x1 + (f.x2 - f.x1) * u); if (u >= 1) { f.c.remove(); return false; } return true; });
+  if (playing || flights.length) requestAnimationFrame(frame);
+}
+$('play').addEventListener('click', () => { if (t >= SPAN) t = 0; setPlaying(!playing); });
+$('restart').addEventListener('click', () => { t = 0; paint(); setPlaying(true); });
+document.querySelectorAll('[data-s]').forEach(b => b.addEventListener('click', () => { speed = +b.dataset.s; document.querySelectorAll('[data-s]').forEach(x => x.setAttribute('aria-pressed', x === b)); }));
+$('scrub').addEventListener('input', e => { t = +e.target.value; paint(); if (!playing) $('play').textContent = 'Play'; });
+const ro = new ResizeObserver(drawTL); ro.observe(tl);
+paint();
+}
+</script></body></html>

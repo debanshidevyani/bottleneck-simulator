@@ -1,45 +1,60 @@
-# Bosch line setup + functions used by the app
-# values are from Stage 4 (parameters) and Stage 6 (warm up)
+"""Runs the Bosch line, applies the four methods, and finds the ground truth.
 
+Every value below comes from Stage 4 (parameters) and Stage 6 (warm-up); see the
+"Model and sources" tab of the app.
+"""
 import numpy as np
 import pandas as pd
 
 import model as M
 
 STAGES = ["S0", "S1", "S2-3", "S4-5", "S6-7", "S8", "S9-11"]
-CT = 10.86            # cycle time in seconds (Bosch data, stage 4)
-MTTR = 19.38 * CT     # mean repair time in seconds (Yu and Matta 2016)
-WARM = 2000           # warm up in seconds (Welch method, stage 6)
-DELTA = 0.10          # 10% speed up for ground truth
+CT = 10.86                      # s per part, Bosch data (Stage 4)
+MTTR = 19.38 * CT               # mean repair, s (Yu and Matta 2016, Table 2)
+UPTIME_SHAPE, DOWNTIME_SHAPE = 0.7, 1.3   # Law (2015), Sec. 14.4
+WARM = 2000                     # s, Welch's method on the Bosch line (Stage 6)
+DELTA = 0.10                    # ground truth: each stage 10% faster in turn (report 3.6)
 METHODS = ["utilisation", "queue length", "active period", "turning point"]
 
-SCENARIOS = {
-    "Baseline": dict(buffer=5, breakdowns=True, e=0.8571),
-    "No breakdowns": dict(buffer=5, breakdowns=False, e=0.8571),
-    "e = 0.90": dict(buffer=5, breakdowns=True, e=0.90),
-    "Buffer 50": dict(buffer=50, breakdowns=True, e=0.8571),
+PRESETS = {
+    "Baseline": {"buffer": 5, "breakdowns": True, "e": 0.8571},
+    "No breakdowns": {"buffer": 5, "breakdowns": False, "e": 0.8571},
+    "Efficiency 0.90": {"buffer": 5, "breakdowns": True, "e": 0.90},
+    "Buffer 50": {"buffer": 50, "breakdowns": True, "e": 0.8571},
 }
 
 
 def mttf_for(e):
-    # e = MTTF / (MTTF + MTTR)  ->  MTTF = e/(1-e) * MTTR
+    """Mean busy time to failure that gives efficiency e with the fixed mean repair (Law 2015)."""
     return e / (1 - e) * MTTR
 
 
-def speeds_from(settings):
-    sp = [1.0] * len(STAGES)
-    if settings["stage"] != "None":
-        sp[STAGES.index(settings["stage"])] = 1 + settings["change"] / 100
-    return sp
+def make_line(cfg, seed, speed=None):
+    speed = list(speed) if speed is not None else [1.0] * len(STAGES)
+    kw = {}
+    if cfg["breakdowns"]:
+        kw = {"mtbf": [mttf_for(cfg["e"])] * len(STAGES), "mttr": [MTTR] * len(STAGES),
+              "uptime_shape": UPTIME_SHAPE, "downtime_shape": DOWNTIME_SHAPE}
+    return M.ProductionLine(STAGES, [CT] * len(STAGES), [cfg["buffer"]] * (len(STAGES) - 1),
+                            seed=seed, speed=speed, **kw)
 
 
-def make_line(settings, seed, speed):
-    n = len(STAGES)
-    if settings["breakdowns"]:
-        return M.ProductionLine(STAGES, [CT] * n, [settings["buffer"]] * (n - 1), seed=seed, speed=speed,
-                                mtbf=[mttf_for(settings["e"])] * n, mttr=[MTTR] * n,
-                                uptime_shape=0.7, downtime_shape=1.3)
-    return M.ProductionLine(STAGES, [CT] * n, [settings["buffer"]] * (n - 1), seed=seed, speed=speed)
+def stage_speeds(cfg):
+    """Processing-time factor per stage from the 'change one stage' setting (1.0 = unchanged)."""
+    s = [1.0] * len(STAGES)
+    if cfg.get("changed_stage") in STAGES:
+        s[STAGES.index(cfg["changed_stage"])] = 1 + cfg.get("change_pct", 0) / 100
+    return s
+
+
+def run(cfg, seed):
+    """One run: warm-up, then cfg['hours'] hours of data. Returns the logs and the analysis."""
+    end = WARM + cfg["hours"] * 3600
+    m = make_line(cfg, seed, stage_speeds(cfg))
+    states, arrivals, departures = m.run(until=end)
+    buffers = m.log.buffer_table()
+    return {"cfg": cfg, "seed": seed, "start": WARM, "end": end, "states": states, "arrivals": arrivals,
+            "departures": departures, "buffers": buffers, **analyse(states, arrivals, departures, buffers, WARM, end)}
 
 
 def analyse(states, arrivals, departures, buffers, start, end):
@@ -47,106 +62,93 @@ def analyse(states, arrivals, departures, buffers, start, end):
     q, q_pick = M.queue_method(buffers, STAGES, start, end)
     ap, ap_pick, mom = M.active_period_method(states, STAGES, start, end)
     tp, tp_pick = M.turning_point_method(states, STAGES, start, end)
-
-    # number of times the momentary bottleneck changes
-    b = mom["bottleneck"].tolist()
-    changes = 0
-    for i in range(1, len(b)):
-        if b[i] is not None and b[i - 1] is not None and b[i] != b[i - 1]:
-            changes += 1
-
+    b = mom["bottleneck"].to_numpy()
+    changes = int(np.sum((b[1:] != b[:-1]) & (b[1:] != None) & (b[:-1] != None)))  # noqa: E711
     hours = (end - start) / 3600
     return {
-        "throughput": M.throughput_per_hour(departures, start, end) * 60,  # parts per hour (time is in s)
+        "throughput": M.throughput_per_hour(departures, start, end) * 60,   # helper gives parts per minute when time is in seconds
         "wip": M.wip_average(arrivals, departures, start, end),
         "changes_per_hour": changes / hours,
         "shares": M.state_shares(states, STAGES, end, start=start),
-        "picks": {"utilisation": u_pick, "queue length": q_pick,
-                  "active period": ap_pick, "turning point": tp_pick},
-        "queue": q, "active_period": ap, "turning_point": tp, "momentary": mom,
+        "picks": {"utilisation": u_pick, "queue length": q_pick, "active period": ap_pick, "turning point": tp_pick},
+        "utilisation": u, "queue": q, "active_period": ap, "turning_point": tp, "momentary": mom,
     }
 
 
-def run(settings, seed):
-    end = WARM + settings["hours"] * 3600
-    line = make_line(settings, seed, speeds_from(settings))
-    states, arrivals, departures = line.run(until=end)
-    buffers = line.log.buffer_table()
-    out = analyse(states, arrivals, departures, buffers, WARM, end)
-    out.update(settings=settings, seed=seed, start=WARM, end=end,
-               states=states, departures=departures, buffers=buffers)
-    return out
+def ground_truth(cfg, reps, seed0, progress=None):
+    """Throughput gain when each stage in turn is made 10% faster, with common random numbers.
 
-
-def ground_truth(settings, reps, seed0, progress=None):
-    # for every replication: 1 base run + 7 runs with one stage 10% faster (same seed)
-    # stage with the biggest throughput gain = true bottleneck
-    base = speeds_from(settings)
-    end = WARM + settings["hours"] * 3600
-    gains = np.zeros((reps, len(STAGES)))
-    rows = []
-    count = 0
+    For each replication: one base run plus one run per stage with that stage 10% faster, all with
+    the same seed. The stage whose speed-up raises throughput most is the true bottleneck (report 3.6).
+    """
+    base_speed = stage_speeds(cfg)
+    end = WARM + cfg["hours"] * 3600
+    gains, picks, rows = np.zeros((reps, len(STAGES))), [], []
+    total, done = reps * (len(STAGES) + 1), 0
     for r in range(reps):
         seed = seed0 + r
-        line = make_line(settings, seed, base)
-        st, ar, dep = line.run(until=end)
-        res = analyse(st, ar, dep, line.log.buffer_table(), WARM, end)
+        m = make_line(cfg, seed, base_speed)
+        st, ar, dep = m.run(until=end)
+        res = analyse(st, ar, dep, m.log.buffer_table(), WARM, end)
         th0 = res["throughput"]
+        picks.append(res["picks"])
+        done += 1
         for k in range(len(STAGES)):
-            sp = list(base)
-            sp[k] = sp[k] * (1 - DELTA)
-            _, _, d = make_line(settings, seed, sp).run(until=end)
-            th = M.throughput_per_hour(d, WARM, end) * 60
-            gains[r, k] = (th / th0 - 1) * 100
-            count += 1
+            sp = list(base_speed)
+            sp[k] *= 1 - DELTA
+            _, _, d = make_line(cfg, seed, sp).run(until=end)
+            gains[r, k] = (M.throughput_per_hour(d, WARM, end) * 60 / th0 - 1) * 100
+            done += 1
             if progress:
-                progress(count / (reps * len(STAGES)))
-        row = {"rep": r + 1, "seed": seed, "throughput": round(th0, 1),
-               "true bottleneck": STAGES[int(np.argmax(gains[r]))]}
-        row.update(res["picks"])
-        rows.append(row)
-
+                progress(done / total)
+        rows.append({"replication": r + 1, "seed": seed, "throughput": th0,
+                     "true bottleneck": STAGES[int(np.argmax(gains[r]))], **res["picks"]})
     mean = gains.mean(axis=0)
-    ci = np.array([M.ci95(gains[:, k])[1] for k in range(len(STAGES))])
+    half = np.array([M.ci95(gains[:, k])[1] if reps > 1 else np.nan for k in range(len(STAGES))])
     best = int(np.argmax(mean))
-    # if another stage's CI overlaps the best one -> tie (report fig 3.1)
-    tied = [STAGES[k] for k in range(len(STAGES)) if k != best and mean[k] + ci[k] >= mean[best] - ci[best]]
+    # Ties within the confidence interval are flagged, as in report Figure 3.1
+    tied = [STAGES[k] for k in range(len(STAGES))
+            if k != best and reps > 1 and mean[k] + half[k] >= mean[best] - half[best]]
+    table = pd.DataFrame({"gain (%)": mean, "95% CI ±": half}, index=STAGES)
     per_rep = pd.DataFrame(rows)
-    hit = {m: (per_rep[m] == per_rep["true bottleneck"]).mean() for m in METHODS}
-    return {"mean": mean, "ci": ci, "best": STAGES[best], "tied": tied, "per_rep": per_rep, "hit": hit}
+    hit = {m: float((per_rep[m] == per_rep["true bottleneck"]).mean()) for m in METHODS}
+    return {"table": table, "best": STAGES[best], "tied": tied, "per_rep": per_rep, "hit": hit,
+            "gains": gains}
 
 
-def snapshot_data(res, t0, t1):
-    # state of every stage / buffer between t0 and t1, used for the line drawing
-    states = res["states"]
-    buffers = res["buffers"]
-    mom = res["momentary"]
-    data = {"stage_t": [], "stage_s": [], "buf_t": [], "buf_l": []}
-    for s in STAGES:
-        d = states[(states.station == s) & (states.time <= t1)]
-        data["stage_t"].append(d.time.to_numpy())
-        data["stage_s"].append(d.state.to_numpy())
+ST = {"working": 0, "blocked": 1, "starved": 2, "down": 3}
+
+
+def replay_payload(res, hour):
+    """Event log of one hour of a run, in the compact form the line view plays back."""
+    w0 = res["start"] + hour * 3600
+    w1 = w0 + 3600
+    states, buffers, dep, mom = res["states"], res["buffers"], res["departures"], res["momentary"]
+
+    def state_before(s):
+        d = states[(states.station == s) & (states.time <= w0)]
+        return ST[d.state.iloc[-1]] if len(d) else ST["starved"]
+
+    ev = states[(states.time > w0) & (states.time <= w1)]
+    bv = buffers[(buffers.time > w0) & (buffers.time <= w1)]
+    init_buf = []
     for b in range(len(STAGES) - 1):
-        d = buffers[(buffers.buffer == b) & (buffers.time <= t1)]
-        data["buf_t"].append(d.time.to_numpy())
-        data["buf_l"].append(d.level.to_numpy())
-    m = mom[(mom.end > t0) & (mom.start < t1)]
-    data["bn_start"] = m.start.to_numpy()
-    data["bn"] = m.bottleneck.to_numpy()
-    data["dep"] = res["departures"].time.to_numpy()
-    return data
-
-
-def state_at(data, t):
-    stage_state = []
-    for k in range(len(STAGES)):
-        i = np.searchsorted(data["stage_t"][k], t, side="right") - 1
-        stage_state.append(data["stage_s"][k][i] if i >= 0 else "starved")
-    levels = []
-    for b in range(len(STAGES) - 1):
-        i = np.searchsorted(data["buf_t"][b], t, side="right") - 1
-        levels.append(int(data["buf_l"][b][i]) if i >= 0 else 0)
-    i = np.searchsorted(data["bn_start"], t, side="right") - 1
-    bn = data["bn"][i] if i >= 0 else None
-    done = int(np.searchsorted(data["dep"], t, side="right"))
-    return stage_state, levels, bn, done
+        d = buffers[(buffers.buffer == b) & (buffers.time <= w0)]
+        init_buf.append(int(d.level.iloc[-1]) if len(d) else 0)
+    seg = []
+    for s, e, b in mom[(mom.end > w0) & (mom.start < w1)].itertuples(index=False):
+        k = STAGES.index(b) if b is not None else -1
+        s, e = max(s, w0) - w0, min(e, w1) - w0
+        if seg and seg[-1][2] == k and abs(seg[-1][1] - s) < 1e-9:
+            seg[-1][1] = e
+        else:
+            seg.append([s, e, k])
+    return {
+        "stages": STAGES, "cap": res["cfg"]["buffer"], "span": 3600,
+        "init_state": [state_before(s) for s in STAGES],
+        "states": [[round(t - w0, 2), STAGES.index(s), ST[x]] for t, s, x in ev.itertuples(index=False)],
+        "init_buf": init_buf,
+        "buf": [[round(t - w0, 2), int(b), int(l)] for t, b, l in bv.itertuples(index=False)],
+        "dep": [round(t - w0, 2) for t in dep.time if w0 < t <= w1],
+        "bn": [[round(a, 2), round(b, 2), k] for a, b, k in seg],
+    }
